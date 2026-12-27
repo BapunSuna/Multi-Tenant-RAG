@@ -21,7 +21,7 @@ CHUNK_SIZE = 1024
 CHUNK_OVERLAP = 200
 
 AICREDITS_API_KEY = os.getenv("AICREDITS_API_KEY")
-AICREDITS_BASE_URL = os.getenv("AICREDITS_BASE_URL", "https://api.aicredits.in/v1")
+AICREDITS_BASE_URL = os.getenv("AICREDITS_BASE_URL", "https://aicredits.in/v1")
 JINA_API_KEY = os.getenv("JINA_API_KEY")
 
 if not AICREDITS_API_KEY:

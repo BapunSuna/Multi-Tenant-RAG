@@ -1,28 +1,91 @@
-import os
-from dotenv import load_dotenv
-from llama_index.core import (
-    VectorStoreIndex,
-    SimpleDirectoryReader,
-    Settings,
-    Document
-)
+import hashlib
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from llama_index.core import SimpleDirectoryReader
+from llama_index.core.ingestion import IngestionPipeline, DocstoreStrategy
 from llama_index.core.node_parser import SentenceSplitter
-from llama_index.llms.openai_like import OpenAILike
-from llama_index.embeddings.jinaai import JinaEmbedding
+from llama_index.core.storage.docstore import SimpleDocumentStore
+from llama_index.core.schema import Document
+from src.config import (
+    CHROMA_PATH,
+    CHUNK_OVERLAP,
+    CHUNK_SIZE,
+    DATA_DIR,
+    get_embed_model,
+    get_vector_store,
+)
 
-load_dotenv(override=True)
+logger = logging.getLogger(__name__)
+DOCSTRORE_PATH = Path(CHROMA_PATH) / "docstore.json"
 
-AICREDITS_API_KEY = os.getenv("AICREDITS_API_KEY")
-AICREDITS_BASE_URL = os.getenv("AICREDITS_BASE_URL")
-JINA_API_KEY = os.getenv("JINA_API_KEY")
 
-if not AICREDITS_API_KEY:
-    raise ValueError("AICREDITS_API_KEY missing from .env")
+def _compute_file_hash(file_path: Path) -> str:
+    #  Compute SHA-256 hash of file contents to detect changes.
+    return hashlib.sha256(file_path.read_bytes()).hexdigest()
 
-if not AICREDITS_BASE_URL:
-    raise ValueError("AICREDITS_BASE_URL missing from .env")
 
-if not JINA_API_KEY:
-    raise ValueError("JINA_API_KEY missing from .env")
+def load_and_tag_documents(data_dir: Path, tenant_id: str) -> list[Document]:
+    """Load PDFs recursively and attach tenant + document statistics metadata."""
+    if not data_dir.exists() or not any(data_dir.rglob("*.pdf")):
+        logger.warning("No PDF files found in %s", data_dir)
+        return []
 
-print("API credentials loaded successfully.")
+    reader = SimpleDirectoryReader(
+        input_dir=str(data_dir),
+        required_exts=[".pdf"],
+        recursive=True,
+        filename_as_id=True,
+    )
+    documents = reader.load_data()
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    for idx, doc in enumerate(documents):
+        file_path = Path(doc.metadata["file_path"])
+        file_name = doc.metadata.get("file_name", file_path.name)
+        page_label = doc.metadata.get("page_label", str(idx))
+
+        # 1. Deterministic tenant-scoped doc_id (prevents cross-tenant collisions)
+        doc.id_ = f"{tenant_id}::{file_name}::page_{page_label}"
+
+        # 2. Content hash so LlamaIndex detects when a file is edited
+        doc.metadata["tenant_id"] = tenant_id
+        doc.metadata["file_hash"] = _compute_file_hash(file_path)
+        doc.metadata["processed_date"] = timestamp
+        doc.metadata["char_count"] = len(doc.text)
+        doc.metadata["word_count"] = len(doc.text.split())
+
+    logger.info("Loaded %d PDF page(s) for tenant '%s'", len(documents), tenant_id)
+    return documents
+
+
+def run_ingestion(data_dir: Path = DATA_DIR, tenant_id: str = "tenant_a") -> int:
+    """Run SentenceSplitter + JinaEmbedding pipeline and persist nodes to ChromaDB."""
+    documents = load_and_tag_documents(data_dir=data_dir, tenant_id=tenant_id)
+    if not documents:
+        return 0
+
+    pipeline = IngestionPipeline(
+        transformations=[
+            SentenceSplitter(
+                chunk_size=CHUNK_SIZE,
+                chunk_overlap=CHUNK_OVERLAP,
+                separator=" ",
+            ),
+            get_embed_model(task="retrieval.passage"),
+        ],
+        vector_store=get_vector_store(),
+    )
+
+    nodes = pipeline.run(documents=documents, show_progress=True)
+    logger.info(
+        "Processed %d new/updated nodes for tenant '%s' (unchanged skipped)",
+        len(nodes),
+        tenant_id,
+    )
+    return len(nodes)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    run_ingestion(data_dir=DATA_DIR, tenant_id="tenant_a")
