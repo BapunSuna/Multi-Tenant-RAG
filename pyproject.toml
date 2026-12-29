@@ -12,6 +12,7 @@ dependencies = [
     "boto3>=1.35",
     "chromadb>=1.0",
     "cohere>=5.0",
+    "fastapi>=0.170.1",
     "ipywidgets>=8.0",
     "jupyter>=1.1",
     "llama-index>=0.14",
@@ -36,12 +37,15 @@ dependencies = [
     "pypdf>=5.0",
     "python-docx>=1.1",
     "python-dotenv>=1.0",
+    "python-multipart>=0.0.37",
     "qdrant-client>=1.10",
     "requests>=2.32",
     "sentence-transformers>=5.0",
+    "streamlit>=1.69.0",
     "torch>=2.4",
     "tqdm>=4.66",
     "transformers>=4.45",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
@@ -50,3 +54,7 @@ mlti-tenant-rag = "mlti_tenant_rag:main"
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+package = false
+
