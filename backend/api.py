@@ -54,7 +54,7 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/ignest", response_model=IngestResponse)
+@app.post("/ingest", response_model=IngestResponse)
 def ingest_document(
     tenant_id: str = Form(...),
     file: UploadFile = Form(...),
