@@ -1,11 +1,11 @@
 import logging
 import shutil
 from pathlib import Path
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
 from src.config import DATA_DIR
-from src.ingest import run_ingestion
 from src.query import query_tenant
+from src.ingest import run_ingestion
+from pydantic import BaseModel, Field
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

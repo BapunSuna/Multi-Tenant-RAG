@@ -1,28 +1,25 @@
 import logging
 from typing import Any
-from llama_index.core import VectorStoreIndex
-from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
-from src.config import get_embed_model, get_llm, get_vector_store
+from llama_index.core.query_engine import RetrieverQueryEngine
+from src.config import get_llm
+from src.hybrid_retriever import TenantHybridRRFRetriever
 
 logger = logging.getLogger(__name__)
 
 
 def query_tenant(question: str, tenant_id: str, top_k: int = 3) -> dict[str, Any]:
-    """Query ChromaDB isolated to a single tenant_id and return answer + sources."""
-    index = VectorStoreIndex.from_vector_store(
-        vector_store=get_vector_store(),
-        embed_model=get_embed_model(task="retrieval.query"),
+    """Query ChromaDB isolated to a single tenant_id using Hybrid RRF (Dense + BM25)."""
+    retriever = TenantHybridRRFRetriever(
+        tenant_id=tenant_id,
+        top_k=top_k,
+        fetch_k=max(20, top_k * 3),
+        rrf_k=60,
     )
 
-    tenant_filter = MetadataFilters(
-        filters=[MetadataFilter(key="tenant_id", value=tenant_id)]
-    )
-
-    query_engine = index.as_query_engine(
+    query_engine = RetrieverQueryEngine.from_args(
+        retriever=retriever,
         llm=get_llm(),
-        similarity_top_k=top_k,
         response_mode="compact",
-        filters=tenant_filter,
     )
 
     response = query_engine.query(question)
@@ -30,10 +27,10 @@ def query_tenant(question: str, tenant_id: str, top_k: int = 3) -> dict[str, Any
     sources = [
         {
             "score": round(node.score, 4) if node.score is not None else None,
-            "file_name": node.metadata.get("file_name", "N/A"),
-            "title": node.metadata.get("title", "N/A"),
-            "year": node.metadata.get("year", "N/A"),
-            "category": node.metadata.get("category", "N/A"),
+            "file_name": str(node.metadata.get("file_name", "N/A")),
+            "title": str(node.metadata.get("title", "N/A")),
+            "year": str(node.metadata.get("year", "N/A")),
+            "category": str(node.metadata.get("category", "N/A")),
             "text_preview": node.text[:150],
         }
         for node in response.source_nodes
@@ -48,20 +45,5 @@ def query_tenant(question: str, tenant_id: str, top_k: int = 3) -> dict[str, Any
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-
     result = query_tenant(question="What is RAG?", tenant_id="tenant_a")
-
-    print(f"Query: {result['query']}\n")
-    print("Response:")
-    print(result["answer"])
-    print("\n" + "=" * 80)
-
-    print("\nRetrieved Sources:")
-    for i, src in enumerate(result["sources"], 1):
-        print(f"\nSource {i}:")
-        print(f"  Score: {src['score']}")
-        print(f"  File: {src['file_name']}")
-        print(f"  Title: {src['title']}")
-        print(f"  Year: {src['year']}")
-        print(f"  Category: {src['category']}")
-        print(f"  Text preview: {src['text_preview']}...")
+    print(f"Query: {result['query']}\nResponse:\n{result['answer']}")
