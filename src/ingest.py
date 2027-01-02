@@ -7,17 +7,19 @@ from llama_index.core.ingestion import DocstoreStrategy, IngestionPipeline
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core.schema import Document
 from llama_index.core.storage.docstore import SimpleDocumentStore
+from src.config import DOCSTORE_DIR
 from src.config import (
-    CHROMA_PATH,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     DATA_DIR,
+    PROJECT_ROOT,
     get_embed_model,
     get_vector_store,
+    get_qdrant_client
 )
 
 logger = logging.getLogger(__name__)
-DOCSTORE_PATH = Path(CHROMA_PATH) / "docstore.json"
+DOCSTORE_PATH = DOCSTORE_DIR / "docstore.json"
 
 
 def _compute_file_hash(file_path: Path) -> str:

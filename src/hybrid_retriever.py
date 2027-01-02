@@ -1,10 +1,17 @@
 import numpy as np
+from rank_bm25 import BM25Okapi
 from llama_index.core import VectorStoreIndex
 from llama_index.core.retrievers import BaseRetriever
+from src.config import COLLECTION_NAME, get_embed_model, get_qdrant_client, get_vector_store
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
-from rank_bm25 import BM25Okapi
-from src.config import get_embed_model, get_vector_store
+from qdrant_client.models import (
+    FieldCondition,
+    Filter,
+    MatchValue,
+    QuantizationSearchParams,
+    SearchParams,
+)
 
 
 class TenantHybridRRFRetriever(BaseRetriever):
@@ -23,23 +30,47 @@ class TenantHybridRRFRetriever(BaseRetriever):
         self.fetch_k = fetch_k
         self.rrf_k = rrf_k
         self.vector_store = get_vector_store()
+        self.client = get_qdrant_client()
 
     def _get_tenant_nodes(self) -> list[TextNode]:
-        """Fetch all stored chunks for this tenant from ChromaDB to build a tenant-scoped BM25 index."""
-        collection = self.vector_store._collection
-        results = collection.get(
-            where={"tenant_id": self.tenant_id},
-            include=["documents", "metadatas"],
+        """Scroll all chunks for this tenant from Qdrant to build a tenant-scoped BM25 index."""
+        tenant_filter = Filter(
+            must=[
+                FieldCondition(key="tenant_id", match=MatchValue(value=self.tenant_id))
+            ]
         )
+        nodes: list[TextNode] = []
+        offset = None
 
-        ids = results.get("ids") or []
-        docs = results.get("documents") or []
-        metas = results.get("metadatas") or []
+        while True:
+            records, offset = self.client.scroll(
+                collection_name=COLLECTION_NAME,
+                scroll_filter=tenant_filter,
+                limit=500,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for rec in records:
+                payload = rec.payload or {}
+                # LlamaIndex QdrantVectorStore stores text in '_node_content' or 'text'
+                text = payload.get("text", "")
+                if not text and "_node_content" in payload:
+                    import json
 
-        return [
-            TextNode(id_=node_id, text=text or "", metadata=meta or {})
-            for node_id, text, meta in zip(ids, docs, metas)
-        ]
+                    node_data = json.loads(payload["_node_content"])
+                    text = node_data.get("text", "")
+                meta = {
+                    k: v
+                    for k, v in payload.items()
+                    if k not in ("text", "_node_content")
+                }
+                nodes.append(TextNode(id_=str(rec.id), text=text, metadata=meta))
+
+            if offset is None:
+                break
+
+        return nodes
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
         query_str = query_bundle.query_str
@@ -51,29 +82,37 @@ class TenantHybridRRFRetriever(BaseRetriever):
         candidate_k = min(self.fetch_k, num_docs)
         id_to_idx = {node.node_id: idx for idx, node in enumerate(tenant_nodes)}
 
-        # 1. Dense Vector Search (filtered to tenant_id)
-        index = VectorStoreIndex.from_vector_store(
-            vector_store=self.vector_store,
-            embed_model=get_embed_model(task="retrieval.query"),
+        # 1. Dense Search on int8-quantized Qdrant vectors (with 2x oversampling + float32 rescore)
+        query_embedding = get_embed_model(task="retrieval.query").get_query_embedding(
+            query_str
         )
-        tenant_filter = MetadataFilters(
-            filters=[MetadataFilter(key="tenant_id", value=self.tenant_id)]
+        tenant_filter = Filter(
+            must=[
+                FieldCondition(key="tenant_id", match=MatchValue(value=self.tenant_id))
+            ]
         )
-        dense_retriever = index.as_retriever(
-            similarity_top_k=candidate_k,
-            filters=tenant_filter,
-        )
-        dense_results = dense_retriever.retrieve(query_str)
+        dense_hits = self.client.query_points(
+            collection_name=COLLECTION_NAME,
+            query=query_embedding,
+            query_filter=tenant_filter,
+            limit=candidate_k,
+            search_params=SearchParams(
+                quantization=QuantizationSearchParams(
+                    ignore=False,
+                    rescore=True,
+                    oversampling=2.0,
+                )
+            ),
+        ).points
+
         dense_ranked_indices = [
-            id_to_idx[res.node.node_id]
-            for res in dense_results
-            if res.node.node_id in id_to_idx
+            id_to_idx[str(hit.id)] for hit in dense_hits if str(hit.id) in id_to_idx
         ]
 
-        # 2. BM25 Keyword Search (tenant-isolated)
-        tokenized_corpus = [node.text.split() for node in tenant_nodes]
+        # 2. BM25 Keyword Search (captures exact IDs like #VND-409 and acronyms)
+        tokenized_corpus = [node.text.lower().split() for node in tenant_nodes]
         bm25 = BM25Okapi(tokenized_corpus)
-        bm25_scores = np.array(bm25.get_scores(query_str.split()), dtype=float)
+        bm25_scores = np.array(bm25.get_scores(query_str.lower().split()), dtype=float)
         bm25_ranked_indices = np.argsort(bm25_scores)[::-1][:candidate_k]
 
         # 3. Reciprocal Rank Fusion (RRF)
