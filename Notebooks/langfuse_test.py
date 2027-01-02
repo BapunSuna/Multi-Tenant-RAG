@@ -15,7 +15,7 @@ client = OpenAI(
 def story():
     return client.chat.completions.create(
         model="openai/gpt-6-luna",  # AICredits requires the provider prefix
-        messages=[{"role": "user", "content": "What is Langfuse?"}],
+        messages=[{"role": "user", "content": "What is Tesla?"}],
     ).choices[0].message.content
 
 @observe()

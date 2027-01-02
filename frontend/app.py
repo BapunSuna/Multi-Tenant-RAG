@@ -52,11 +52,15 @@ with st.sidebar:
                         f"{API_BASE_URL}/ingest",
                         data={"tenant_id": tenant_id},
                         files=files,
-                        timeout=120,
+                        timeout=600,
                     )
                     resp.raise_for_status()
                     data = resp.json()
                     st.success(data.get("message", "Document ingested successfully!"))
+                except requests.exceptions.ReadTimeout:
+                    st.warning(
+                        "Ingestion is still running in the background on the server. Wait a moment before querying."
+                    )
                 except requests.exceptions.ConnectionError:
                     st.error("Cannot reach FastAPI on port 8000. Start Uvicorn first.")
                 except requests.exceptions.HTTPError:

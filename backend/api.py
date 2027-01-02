@@ -1,11 +1,14 @@
 import logging
 import shutil
 from pathlib import Path
+import threading
 from src.config import DATA_DIR
 from src.query import query_tenant
 from src.ingest import run_ingestion
 from pydantic import BaseModel, Field
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+
+ingest_lock = threading.Lock()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -59,6 +62,7 @@ def ingest_document(
     tenant_id: str = Form(...),
     file: UploadFile = Form(...),
 ) -> IngestResponse:
+    
     clean_tenant = tenant_id.strip()
     if not clean_tenant:
         raise HTTPException(status_code=400, detail="tenant_id cannot be empty.")
@@ -79,18 +83,23 @@ def ingest_document(
         logger.info(
             "Saved '%s' for tenant '%s'; running ingestion", safe_filename, clean_tenant
         )
-        nodes_processed = run_ingestion(data_dir=tenant_dir, tenant_id=clean_tenant)
+
+        with ingest_lock:
+            nodes_processed = run_ingestion(data_dir=tenant_dir, tenant_id=clean_tenant)
+
         status_msg = (
             f"Indexed {nodes_processed} new/updated chunks."
             if nodes_processed > 0
             else "File unchanged; skipped duplicate embedding."
         )
+
         return IngestResponse(
             tenant_id=clean_tenant,
             file_name=safe_filename,
             nodes_processed=nodes_processed,
             message=status_msg,
         )
+    
     except Exception as exc:
         logger.exception("Ingestion failed for tenant '%s'", clean_tenant)
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {exc}") from exc
@@ -116,6 +125,7 @@ def query_documents(payload: QueryRequest) -> QueryResponse:
             top_k=payload.top_k,
         )
         return QueryResponse(**result)
+    
     except Exception as exc:
         logger.exception("Query failed for tenant '%s'", clean_tenant)
         raise HTTPException(status_code=500, detail=f"Query failed: {exc}") from exc

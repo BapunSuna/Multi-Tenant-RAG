@@ -3,10 +3,10 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from llama_index.core import SimpleDirectoryReader
-from llama_index.core.ingestion import IngestionPipeline, DocstoreStrategy
+from llama_index.core.ingestion import DocstoreStrategy, IngestionPipeline
 from llama_index.core.node_parser import SentenceSplitter
-from llama_index.core.storage.docstore import SimpleDocumentStore
 from llama_index.core.schema import Document
+from llama_index.core.storage.docstore import SimpleDocumentStore
 from src.config import (
     CHROMA_PATH,
     CHUNK_OVERLAP,
@@ -17,11 +17,11 @@ from src.config import (
 )
 
 logger = logging.getLogger(__name__)
-DOCSTRORE_PATH = Path(CHROMA_PATH) / "docstore.json"
+DOCSTORE_PATH = Path(CHROMA_PATH) / "docstore.json"
 
 
 def _compute_file_hash(file_path: Path) -> str:
-    #  Compute SHA-256 hash of file contents to detect changes.
+    """Compute SHA-256 hash of file contents to detect changes."""
     return hashlib.sha256(file_path.read_bytes()).hexdigest()
 
 
@@ -65,6 +65,13 @@ def run_ingestion(data_dir: Path = DATA_DIR, tenant_id: str = "tenant_a") -> int
     if not documents:
         return 0
 
+    DOCSTORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    docstore = (
+        SimpleDocumentStore.from_persist_path(str(DOCSTORE_PATH))
+        if DOCSTORE_PATH.exists()
+        else SimpleDocumentStore()
+    )
+
     pipeline = IngestionPipeline(
         transformations=[
             SentenceSplitter(
@@ -75,9 +82,12 @@ def run_ingestion(data_dir: Path = DATA_DIR, tenant_id: str = "tenant_a") -> int
             get_embed_model(task="retrieval.passage"),
         ],
         vector_store=get_vector_store(),
+        docstore=docstore,
+        docstore_strategy=DocstoreStrategy.UPSERTS,
     )
 
-    nodes = pipeline.run(documents=documents, show_progress=True)
+    nodes = pipeline.run(documents=documents, show_progress=False)
+    docstore.persist(str(DOCSTORE_PATH))
     logger.info(
         "Processed %d new/updated nodes for tenant '%s' (unchanged skipped)",
         len(nodes),

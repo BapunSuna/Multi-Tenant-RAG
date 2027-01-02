@@ -1,28 +1,40 @@
+import os
+import time
 import logging
 from typing import Any
+from docx import text
+from src.config import get_llm, init_langfuse
+from langfuse import observe, propagate_attributes
 from llama_index.core.query_engine import RetrieverQueryEngine
-from src.config import get_llm
 from src.hybrid_retriever import TenantHybridRRFRetriever
+from llama_index.embeddings.jinaai import JinaEmbedding
+
 
 logger = logging.getLogger(__name__)
+langfuse = init_langfuse()
 
-
+@observe(name="multi-tenant-hybrid-query")
 def query_tenant(question: str, tenant_id: str, top_k: int = 3) -> dict[str, Any]:
-    """Query ChromaDB isolated to a single tenant_id using Hybrid RRF (Dense + BM25)."""
-    retriever = TenantHybridRRFRetriever(
-        tenant_id=tenant_id,
-        top_k=top_k,
-        fetch_k=max(20, top_k * 3),
-        rrf_k=60,
-    )
+    """Query ChromaDB isolated to a single tenant_id using Hybrid RRF + Langfuse v5 tracing."""
+    with propagate_attributes(
+        user_id=tenant_id,
+        metadata={"top_k": top_k, "retriever": "hybrid_rrf"},
+        tags=["multi-tenant-rag", tenant_id],
+    ):
+        retriever = TenantHybridRRFRetriever(
+            tenant_id=tenant_id,
+            top_k=top_k,
+            fetch_k=max(20, top_k * 3),
+            rrf_k=60,
+        )
 
-    query_engine = RetrieverQueryEngine.from_args(
-        retriever=retriever,
-        llm=get_llm(),
-        response_mode="compact",
-    )
+        query_engine = RetrieverQueryEngine.from_args(
+            retriever=retriever,
+            llm=get_llm(),
+            response_mode="compact",
+        )
 
-    response = query_engine.query(question)
+        response = query_engine.query(question)
 
     sources = [
         {
@@ -35,6 +47,8 @@ def query_tenant(question: str, tenant_id: str, top_k: int = 3) -> dict[str, Any
         }
         for node in response.source_nodes
     ]
+
+    langfuse.flush()
 
     return {
         "query": question,
